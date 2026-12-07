@@ -130,6 +130,9 @@ class MainActivity : AppCompatActivity() {
         // Subscribe to activity events
         with(activityEventHandler) { subscribe() }
 
+        // Handle EvKino deep link / 1-click auto-login
+        mainViewModel.handleDeepLink(intent)
+
         // Load UI
         lifecycleScope.launch {
             mainViewModel.serverState.collectLatest { state ->
@@ -144,6 +147,12 @@ class MainActivity : AppCompatActivity() {
 
         // Setup Chromecast
         chromecast.initializePlugin(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        mainViewModel.handleDeepLink(intent)
     }
 
     override fun onStart() {

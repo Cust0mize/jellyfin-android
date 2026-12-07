@@ -31,6 +31,9 @@ import org.jellyfin.mobile.bridge.MediaSegments
 import org.jellyfin.mobile.bridge.NativeInterface
 import org.jellyfin.mobile.bridge.NativePlayer
 import org.jellyfin.mobile.data.entity.ServerEntity
+import org.jellyfin.mobile.evkino.EvKinoBridge
+import org.jellyfin.mobile.evkino.EvKinoHelper
+import org.json.JSONObject
 import org.jellyfin.mobile.databinding.FragmentWebviewBinding
 import org.jellyfin.mobile.setup.ConnectFragment
 import org.jellyfin.mobile.utils.AndroidVersion
@@ -160,6 +163,32 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
             onSelectServer(error = false)
         }
 
+        // Handle warm-start EvKino deep links & 1-click auto-login
+        lifecycleScope.launch {
+            mainViewModel.deepLinkEvents.collect { action ->
+                val targetUrl = EvKinoHelper.buildTargetUrl(server.hostname, action.itemId, action.serverId)
+                if (action.reloadWithCreds) {
+                    val creds = mainViewModel.consumePendingCredentials()
+                    if (creds != null) {
+                        val quoted = JSONObject.quote(creds)
+                        webView.evaluateJavascript("window.localStorage.setItem('jellyfin_credentials', $quoted);") {
+                            webView.loadUrl(targetUrl)
+                        }
+                    } else {
+                        webView.loadUrl(targetUrl)
+                    }
+                } else if (action.itemId != null) {
+                    val cleanSrv = action.serverId ?: EvKinoHelper.DEFAULT_SERVER_ID
+                    val hash = "#!/details?id=${action.itemId}&serverId=$cleanSrv"
+                    if (connected) {
+                        webView.evaluateJavascript("window.location.hash = '$hash';", null)
+                    } else {
+                        webView.loadUrl(targetUrl)
+                    }
+                }
+            }
+        }
+
         // Process JS functions called from other components (e.g. the PlayerActivity)
         lifecycleScope.launch {
             for (function in webappFunctionChannel) {
@@ -189,8 +218,15 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         addJavascriptInterface(nativePlayer, "NativePlayer")
         addJavascriptInterface(externalPlayer, "ExternalPlayer")
         addJavascriptInterface(mediaSegments, "MediaSegments")
+        addJavascriptInterface(EvKinoBridge(mainViewModel), "EvKinoBridge")
 
-        loadUrl("${server.hostname.trimEnd('/')}/")
+        val pendingItem = mainViewModel.consumePendingItem()
+        val startUrl = if (pendingItem != null) {
+            EvKinoHelper.buildTargetUrl(server.hostname, pendingItem.first, pendingItem.second)
+        } else {
+            "${server.hostname.trimEnd('/')}/"
+        }
+        loadUrl(startUrl)
         postDelayed(timeoutRunnable, Constants.INITIAL_CONNECTION_TIMEOUT)
         postDelayed(showLoadingContainerRunnable, Constants.SHOW_PROGRESS_BAR_DELAY)
     }

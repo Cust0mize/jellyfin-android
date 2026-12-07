@@ -32,3 +32,8 @@
 -assumevalues class android.os.Build$VERSION {
   int SDK_INT return 21..2147483647;
 }
+
+# Keep EvKino JS bridge
+-keep class org.jellyfin.mobile.evkino.EvKinoBridge {
+    @android.webkit.JavascriptInterface public *;
+}

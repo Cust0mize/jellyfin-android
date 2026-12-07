@@ -1,5 +1,13 @@
 import io.gitlab.arturbosch.detekt.Detekt
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
+}
+fun evkinoProp(key: String, default: String): String =
+    (findProperty(key)?.toString() ?: localProps.getProperty(key) ?: default).trim()
 
 plugins {
     alias(libs.plugins.android.app)
@@ -31,12 +39,21 @@ android {
     compileSdk = libs.versions.android.compileSdk.get().toInt()
 
     defaultConfig {
+        applicationId = "ru.evkino.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionName = project.getVersionName()
         versionCode = getVersionCode(versionName!!)
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+
+        val evkinoServerUrl = evkinoProp("evkino.serverUrl", "https://jellyfin.example.invalid")
+        val evkinoServerId = evkinoProp("evkino.serverId", "")
+        val evkinoAppHost = evkinoProp("evkino.appHost", "app.example.invalid")
+        buildConfigField("String", "EVKINO_SERVER_URL", "\"$evkinoServerUrl\"")
+        buildConfigField("String", "EVKINO_SERVER_ID", "\"$evkinoServerId\"")
+        buildConfigField("String", "EVKINO_APP_HOST", "\"$evkinoAppHost\"")
+        manifestPlaceholders["evkinoAppHost"] = evkinoAppHost
     }
 
     signingConfigs {

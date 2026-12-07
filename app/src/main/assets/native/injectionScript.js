@@ -1,4 +1,12 @@
 (() => {
+    try {
+        if (window.EvKinoBridge) {
+            const creds = window.EvKinoBridge.consumePendingCredentials();
+            if (creds) {
+                window.localStorage.setItem('jellyfin_credentials', creds);
+            }
+        }
+    } catch (e) {}
     const scripts = [
         '/native/nativeshell.js',
         '/native/EventEmitter.js',
