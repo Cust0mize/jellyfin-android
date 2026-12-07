@@ -42,15 +42,21 @@ android {
         applicationId = "ru.evkino.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionName = project.getVersionName()
-        versionCode = getVersionCode(versionName!!)
+        val evkinoBaseVersion = evkinoProp("evkino.baseVersion", "2.6.3")
+        val evkinoBuildNumber = evkinoProp("evkino.buildNumber", "2").toIntOrNull() ?: 2
+        val resolvedVersionName = project.getProperty("jellyfin.version")?.removePrefix("v")
+            ?: "$evkinoBaseVersion-evkino.$evkinoBuildNumber"
+        versionName = resolvedVersionName
+        versionCode = getVersionCode(resolvedVersionName)
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
         val evkinoServerUrl = evkinoProp("evkino.serverUrl", "https://jellyfin.example.invalid")
+        val evkinoLanServerUrl = evkinoProp("evkino.lanServerUrl", "")
         val evkinoServerId = evkinoProp("evkino.serverId", "")
         val evkinoAppHost = evkinoProp("evkino.appHost", "app.example.invalid")
         buildConfigField("String", "EVKINO_SERVER_URL", "\"$evkinoServerUrl\"")
+        buildConfigField("String", "EVKINO_LAN_SERVER_URL", "\"$evkinoLanServerUrl\"")
         buildConfigField("String", "EVKINO_SERVER_ID", "\"$evkinoServerId\"")
         buildConfigField("String", "EVKINO_APP_HOST", "\"$evkinoAppHost\"")
         manifestPlaceholders["evkinoAppHost"] = evkinoAppHost
@@ -139,7 +145,7 @@ android {
     }
 }
 
-base.archivesName.set("jellyfin-android-v${project.getVersionName()}")
+base.archivesName.set("jellyfin-android-v${android.defaultConfig.versionName}")
 
 dependencies {
     val proprietaryImplementation by configurations

@@ -23,6 +23,7 @@ import androidx.lifecycle.withStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.jellyfin.mobile.events.ActivityEventHandler
+import org.jellyfin.mobile.evkino.EvKinoUpdater
 import org.jellyfin.mobile.player.cast.Chromecast
 import org.jellyfin.mobile.player.cast.IChromecast
 import org.jellyfin.mobile.player.ui.PlayerFragment
@@ -147,6 +148,15 @@ class MainActivity : AppCompatActivity() {
 
         // Setup Chromecast
         chromecast.initializePlugin(this)
+
+        // Clean up cached update APKs & silently check for app updates (throttled to 6h)
+        EvKinoUpdater.cleanupOldUpdates(applicationContext)
+        EvKinoUpdater.checkForUpdates(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        EvKinoUpdater.resumePendingInstallIfAllowed(this)
     }
 
     override fun onNewIntent(intent: Intent) {

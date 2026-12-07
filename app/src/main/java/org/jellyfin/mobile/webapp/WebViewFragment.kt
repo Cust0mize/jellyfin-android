@@ -65,6 +65,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     lateinit var server: ServerEntity
         private set
     private var connected = false
+    private var lanFallbackTriggered = false
     private val timeoutRunnable = Runnable {
         handleError()
     }
@@ -292,6 +293,17 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     private fun handleError() {
         connected = false
+        if (!lanFallbackTriggered && EvKinoHelper.isLanUrl(server.hostname)) {
+            lanFallbackTriggered = true
+            runOnUiThread {
+                webViewBinding?.webView?.apply {
+                    removeCallbacks(timeoutRunnable)
+                    stopLoading()
+                }
+            }
+            mainViewModel.fallbackToPublicServer()
+            return
+        }
         onSelectServer(error = true)
     }
 

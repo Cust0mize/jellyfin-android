@@ -34,15 +34,80 @@ data class DeepLinkAction(
 )
 
 object EvKinoHelper {
-    val DEFAULT_SERVER_URL: String get() = BuildConfig.EVKINO_SERVER_URL
-    val DEFAULT_SERVER_ID: String get() = BuildConfig.EVKINO_SERVER_ID
-    private val APP_HOST: String get() = BuildConfig.EVKINO_APP_HOST.lowercase()
-    private val REDEEM_URL: String get() = "https://${BuildConfig.EVKINO_APP_HOST}/api/redeem"
+    val DEFAULT_SERVER_URL: String get() = BuildConfig.EVKINO_SERVER_URL.trim().trimEnd('/')
+    val LAN_SERVER_URL: String get() = BuildConfig.EVKINO_LAN_SERVER_URL.trim().trimEnd('/')
+    val DEFAULT_SERVER_ID: String get() = BuildConfig.EVKINO_SERVER_ID.trim()
+    private val APP_HOST: String get() = BuildConfig.EVKINO_APP_HOST.trim().lowercase()
+    private val REDEEM_URL: String get() = "https://${BuildConfig.EVKINO_APP_HOST.trim()}/api/redeem"
     private val SAFE_ID = Regex("[^a-zA-Z0-9_-]")
 
     fun sanitizeId(raw: String?): String? {
         val cleaned = raw?.replace(SAFE_ID, "")?.take(64).orEmpty()
         return cleaned.ifEmpty { null }
+    }
+
+    fun isLanUrl(url: String?): Boolean {
+        val lan = LAN_SERVER_URL
+        if (lan.isBlank() || url.isNullOrBlank()) return false
+        return url.trim().trimEnd('/').equals(lan, ignoreCase = true)
+    }
+
+    fun buildCredentialsJson(
+        serverUrl: String,
+        serverId: String,
+        userId: String,
+        accessToken: String,
+    ): String {
+        val normalizedUrl = serverUrl.trim().trimEnd('/')
+        val normalizedUserId = userId.trim().replace("-", "")
+        val serverObj = JSONObject().apply {
+            put("ManualAddress", normalizedUrl)
+            put("Id", serverId.ifBlank { DEFAULT_SERVER_ID })
+            put("UserId", normalizedUserId)
+            put("AccessToken", accessToken)
+            put("DateLastAccessed", System.currentTimeMillis())
+        }
+        return JSONObject().apply {
+            put("Servers", JSONArray().put(serverObj))
+        }.toString()
+    }
+
+    /**
+     * Pick LAN server URL if reachable within 300ms and verified by exact EVKINO_SERVER_ID;
+     * otherwise fall back to CrazeDNS public URL.
+     */
+    suspend fun resolveBestServerUrl(): String = withContext(Dispatchers.IO) {
+        val lanUrl = LAN_SERVER_URL
+        val expectedId = DEFAULT_SERVER_ID
+        if (lanUrl.isBlank() || expectedId.isBlank()) {
+            return@withContext DEFAULT_SERVER_URL
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("$lanUrl/System/Info/Public").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 250
+                readTimeout = 300
+                useCaches = false
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode in 200..299) {
+                val body = conn.inputStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (body.isNotBlank()) {
+                    val actualId = JSONObject(body).optString("Id", "").trim()
+                    if (actualId.equals(expectedId, ignoreCase = true)) {
+                        Timber.i("EvKino: using LAN server %s (verified Id)", lanUrl)
+                        return@withContext lanUrl
+                    }
+                    Timber.w("EvKino: LAN endpoint ServerId mismatch (%s != %s), staying on WAN", actualId, expectedId)
+                }
+            }
+        } catch (e: Exception) {
+            Timber.d("EvKino: LAN probe unavailable (%s), using WAN", e.javaClass.simpleName)
+        } finally {
+            conn?.disconnect()
+        }
+        DEFAULT_SERVER_URL
     }
 
     fun parseIntent(intent: Intent?): DeepLinkTarget? {
@@ -98,16 +163,7 @@ object EvKinoHelper {
             val accessToken = json.optString("accessToken", "")
             if (userId.isBlank() || accessToken.isBlank()) return@withContext null
 
-            val serverObj = JSONObject().apply {
-                put("ManualAddress", serverUrl)
-                put("Id", serverId)
-                put("UserId", userId)
-                put("AccessToken", accessToken)
-                put("DateLastAccessed", System.currentTimeMillis())
-            }
-            val creds = JSONObject().apply {
-                put("Servers", JSONArray().put(serverObj))
-            }.toString()
+            val creds = buildCredentialsJson(serverUrl, serverId, userId, accessToken)
 
             RedeemedAuth(
                 serverUrl = serverUrl,

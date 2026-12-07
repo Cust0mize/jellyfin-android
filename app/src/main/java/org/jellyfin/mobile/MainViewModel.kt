@@ -15,6 +15,7 @@ import org.jellyfin.mobile.data.entity.UserEntity
 import org.jellyfin.mobile.evkino.DeepLinkAction
 import org.jellyfin.mobile.evkino.EvKinoHelper
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
+import timber.log.Timber
 import java.util.UUID
 
 class MainViewModel(
@@ -50,13 +51,47 @@ class MainViewModel(
         }
     }
 
-    private suspend fun ensureDefaultServer() {
-        val saved = apiClientController.loadSavedServer()
-        if (saved == null) {
-            apiClientController.setupServer(EvKinoHelper.DEFAULT_SERVER_URL)
+    /**
+     * Switch active server URL while preserving the saved Room user/token and preparing
+     * WebView localStorage credentials for the new origin (so LAN <-> CrazeDNS never logs out).
+     */
+    private suspend fun switchServerPreservingUser(targetUrl: String) {
+        val normalizedTarget = targetUrl.trim().trimEnd('/')
+        val savedServer = apiClientController.loadSavedServer()
+        val savedUser = apiClientController.loadSavedUser()
+        val currentHost = savedServer?.hostname?.trim()?.trimEnd('/')
+
+        if (savedServer == null || !currentHost.equals(normalizedTarget, ignoreCase = true)) {
+            apiClientController.setupServer(normalizedTarget)
+            val newServer = apiClientController.loadSavedServer()
+            val token = savedUser?.accessToken
+            if (newServer != null && savedUser != null && !token.isNullOrBlank()) {
+                apiClientController.setupUser(newServer.id, savedUser.userId, token)
+                pendingCredentialsJson = EvKinoHelper.buildCredentialsJson(
+                    serverUrl = normalizedTarget,
+                    serverId = EvKinoHelper.DEFAULT_SERVER_ID,
+                    userId = savedUser.userId.toString().replace("-", ""),
+                    accessToken = token,
+                )
+            }
         }
         refreshServer()
         refreshUser()
+    }
+
+    private suspend fun ensureDefaultServer() {
+        val bestUrl = EvKinoHelper.resolveBestServerUrl()
+        switchServerPreservingUser(bestUrl)
+    }
+
+    /**
+     * Automatic fallback from LAN URL to CrazeDNS public URL when leaving home Wi-Fi (e.g. Wi-Fi -> 4G).
+     */
+    fun fallbackToPublicServer() {
+        viewModelScope.launch {
+            Timber.i("EvKino: LAN unreachable, falling back to %s", EvKinoHelper.DEFAULT_SERVER_URL)
+            switchServerPreservingUser(EvKinoHelper.DEFAULT_SERVER_URL)
+        }
     }
 
     fun consumePendingCredentials(): String? {
@@ -76,6 +111,7 @@ class MainViewModel(
     fun handleDeepLink(intent: Intent?) {
         val target = EvKinoHelper.parseIntent(intent) ?: return
         val wasAlreadyAvailable = _serverState.value is ServerState.Available
+        val prevHost = _serverState.value.server?.hostname?.trim()?.trimEnd('/')
         if (!wasAlreadyAvailable && target.authCode != null) {
             initializedFromIntent = true
         }
@@ -84,10 +120,16 @@ class MainViewModel(
             if (target.authCode != null) {
                 val redeemed = EvKinoHelper.redeemCode(target.authCode)
                 if (redeemed != null) {
-                    pendingCredentialsJson = redeemed.credentialsJson
+                    val bestUrl = EvKinoHelper.resolveBestServerUrl().ifBlank { redeemed.serverUrl }
+                    pendingCredentialsJson = EvKinoHelper.buildCredentialsJson(
+                        serverUrl = bestUrl,
+                        serverId = redeemed.serverId,
+                        userId = redeemed.userId,
+                        accessToken = redeemed.accessToken,
+                    )
                     pendingItemId = target.itemId
                     pendingServerId = redeemed.serverId
-                    apiClientController.setupServer(redeemed.serverUrl)
+                    apiClientController.setupServer(bestUrl)
                     val savedSrv = apiClientController.loadSavedServer()
                     val userUuid = redeemed.userId.toUUIDOrNull()
                     if (savedSrv != null && userUuid != null) {
@@ -95,7 +137,8 @@ class MainViewModel(
                     }
                     refreshServer()
                     refreshUser()
-                    if (wasAlreadyAvailable) {
+                    // Only push warm-start event if WebViewFragment wasn't replaced due to server switch
+                    if (wasAlreadyAvailable && prevHost.equals(bestUrl.trimEnd('/'), ignoreCase = true)) {
                         _deepLinkEvents.tryEmit(
                             DeepLinkAction(
                                 reloadWithCreds = true,
@@ -108,7 +151,7 @@ class MainViewModel(
                 }
             }
 
-            // No auth code (or expired code) -> still ensure server & navigate to item!
+            // No auth code (or expired code) -> still ensure best server & navigate to item!
             if (target.itemId != null) {
                 pendingItemId = target.itemId
                 pendingServerId = target.serverId
