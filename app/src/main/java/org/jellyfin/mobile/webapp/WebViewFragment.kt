@@ -165,33 +165,40 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
         }
 
         // Handle warm-start EvKino deep links & 1-click auto-login
-        lifecycleScope.launch {
+        viewLifecycleOwner.lifecycleScope.launch {
             mainViewModel.deepLinkEvents.collect { action ->
                 val targetUrl = EvKinoHelper.buildTargetUrl(server.hostname, action.itemId, action.serverId)
                 if (action.reloadWithCreds) {
                     val creds = mainViewModel.consumePendingCredentials()
                     if (creds != null) {
-                        val quoted = JSONObject.quote(creds)
-                        webView.evaluateJavascript("window.localStorage.setItem('jellyfin_credentials', $quoted);") {
-                            webView.loadUrl(targetUrl)
-                        }
+                        val quotedCreds = JSONObject.quote(creds)
+                        val quotedUrl = JSONObject.quote(targetUrl)
+                        webView.evaluateJavascript(
+                            "window.localStorage.setItem('jellyfin_credentials', $quotedCreds);" +
+                                "window.location.href = $quotedUrl;" +
+                                "window.location.reload();",
+                            null,
+                        )
                     } else {
                         webView.loadUrl(targetUrl)
                     }
                 } else if (action.itemId != null) {
-                    val cleanSrv = action.serverId ?: EvKinoHelper.DEFAULT_SERVER_ID
-                    val hash = "#!/details?id=${action.itemId}&serverId=$cleanSrv"
-                    if (connected) {
-                        webView.evaluateJavascript("window.location.hash = '$hash';", null)
-                    } else {
-                        webView.loadUrl(targetUrl)
+                    val cleanId = EvKinoHelper.sanitizeId(action.itemId)
+                    val cleanSrv = EvKinoHelper.sanitizeId(action.serverId) ?: EvKinoHelper.DEFAULT_SERVER_ID
+                    if (cleanId != null) {
+                        val hash = "#!/details?id=$cleanId&serverId=$cleanSrv"
+                        if (connected) {
+                            webView.evaluateJavascript("window.location.hash = ${JSONObject.quote(hash)};", null)
+                        } else {
+                            webView.loadUrl(targetUrl)
+                        }
                     }
                 }
             }
         }
 
         // Process JS functions called from other components (e.g. the PlayerActivity)
-        lifecycleScope.launch {
+        viewLifecycleOwner.lifecycleScope.launch {
             for (function in webappFunctionChannel) {
                 webView.evaluateJavascript(function, null)
             }
@@ -203,6 +210,10 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     }
 
     override fun onDestroyView() {
+        webViewBinding?.webView?.apply {
+            removeCallbacks(timeoutRunnable)
+            removeCallbacks(showLoadingContainerRunnable)
+        }
         super.onDestroyView()
         webViewBinding = null
     }

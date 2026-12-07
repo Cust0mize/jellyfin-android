@@ -60,9 +60,11 @@ object EvKinoHelper {
     ): String {
         val normalizedUrl = serverUrl.trim().trimEnd('/')
         val normalizedUserId = userId.trim().replace("-", "")
+        val safeServerId = sanitizeId(serverId) ?: DEFAULT_SERVER_ID
         val serverObj = JSONObject().apply {
             put("ManualAddress", normalizedUrl)
-            put("Id", serverId.ifBlank { DEFAULT_SERVER_ID })
+            put("LastConnectionMode", 2)
+            put("Id", safeServerId)
             put("UserId", normalizedUserId)
             put("AccessToken", accessToken)
             put("DateLastAccessed", System.currentTimeMillis())
@@ -73,7 +75,7 @@ object EvKinoHelper {
     }
 
     /**
-     * Pick LAN server URL if reachable within 300ms and verified by exact EVKINO_SERVER_ID;
+     * Pick LAN server URL if reachable within ~400ms and verified by exact EVKINO_SERVER_ID;
      * otherwise fall back to CrazeDNS public URL.
      */
     suspend fun resolveBestServerUrl(): String = withContext(Dispatchers.IO) {
@@ -86,8 +88,8 @@ object EvKinoHelper {
         try {
             conn = (URL("$lanUrl/System/Info/Public").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 250
-                readTimeout = 300
+                connectTimeout = 350
+                readTimeout = 400
                 useCaches = false
                 setRequestProperty("Accept", "application/json")
             }
@@ -136,9 +138,10 @@ object EvKinoHelper {
     }
 
     suspend fun redeemCode(code: String): RedeemedAuth? = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
         try {
             val encoded = URLEncoder.encode(code, "UTF-8")
-            val conn = (URL("$REDEEM_URL?c=$encoded").openConnection() as HttpURLConnection).apply {
+            conn = (URL("$REDEEM_URL?c=$encoded").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 10_000
@@ -149,7 +152,6 @@ object EvKinoHelper {
                 ?.bufferedReader()
                 ?.use { it.readText() }
                 .orEmpty()
-            conn.disconnect()
 
             if (status !in 200..299 || body.isBlank()) {
                 Timber.w("EvKino redeem failed: HTTP %d %s", status, body.take(120))
@@ -158,9 +160,9 @@ object EvKinoHelper {
 
             val json = JSONObject(body)
             val serverUrl = json.optString("serverUrl", DEFAULT_SERVER_URL).trimEnd('/')
-            val serverId = json.optString("serverId", DEFAULT_SERVER_ID)
-            val userId = json.optString("userId", "")
-            val accessToken = json.optString("accessToken", "")
+            val serverId = sanitizeId(json.optString("serverId", DEFAULT_SERVER_ID)) ?: DEFAULT_SERVER_ID
+            val userId = json.optString("userId", "").trim()
+            val accessToken = json.optString("accessToken", "").trim()
             if (userId.isBlank() || accessToken.isBlank()) return@withContext null
 
             val creds = buildCredentialsJson(serverUrl, serverId, userId, accessToken)
@@ -175,6 +177,8 @@ object EvKinoHelper {
         } catch (e: Exception) {
             Timber.e(e, "EvKino redeemCode error")
             null
+        } finally {
+            conn?.disconnect()
         }
     }
 }

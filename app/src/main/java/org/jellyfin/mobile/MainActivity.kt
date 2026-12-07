@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val orientationListener: OrientationEventListener by lazy { SmartOrientationListener(this) }
+    private var wasStopped = false
 
     /**
      * Passes back press events onto the currently visible [Fragment] if it implements the [BackPressInterceptor] interface.
@@ -131,8 +132,8 @@ class MainActivity : AppCompatActivity() {
         // Subscribe to activity events
         with(activityEventHandler) { subscribe() }
 
-        // Handle EvKino deep link / 1-click auto-login
-        mainViewModel.handleDeepLink(intent)
+        // Handle EvKino cold start / deep link / 1-click auto-login
+        mainViewModel.onAppStart(intent)
 
         // Load UI
         lifecycleScope.launch {
@@ -157,6 +158,14 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         EvKinoUpdater.resumePendingInstallIfAllowed(this)
+        if (wasStopped) {
+            wasStopped = false
+            val topFragment = supportFragmentManager.findFragmentById(R.id.fragment_container)
+            if (topFragment !is PlayerFragment) {
+                mainViewModel.refreshRouteIfNeeded()
+                EvKinoUpdater.checkForUpdates(this)
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -221,6 +230,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        wasStopped = true
         orientationListener.disable()
     }
 

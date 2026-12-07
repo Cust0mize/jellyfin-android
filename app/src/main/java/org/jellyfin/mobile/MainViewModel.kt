@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.jellyfin.mobile.app.ApiClientController
 import org.jellyfin.mobile.data.entity.ServerEntity
 import org.jellyfin.mobile.data.entity.UserEntity
@@ -31,6 +33,8 @@ class MainViewModel(
     private val _deepLinkEvents = MutableSharedFlow<DeepLinkAction>(extraBufferCapacity = 4)
     val deepLinkEvents: SharedFlow<DeepLinkAction> get() = _deepLinkEvents
 
+    private val switchMutex = Mutex()
+
     @Volatile
     private var pendingCredentialsJson: String? = null
 
@@ -41,21 +45,35 @@ class MainViewModel(
     private var pendingServerId: String? = null
 
     @Volatile
-    private var initializedFromIntent = false
+    private var started = false
 
-    init {
+    @Volatile
+    private var lastRouteProbeMs: Long = 0L
+
+    /**
+     * Single cold-start entry point called from MainActivity.onCreate() so there is
+     * never a race between default server probing and deep-link 1-click redeem.
+     */
+    fun onAppStart(intent: Intent?) {
+        val target = EvKinoHelper.parseIntent(intent)
+        if (target != null) {
+            started = true
+            handleDeepLink(intent)
+            return
+        }
+        if (started) return
+        started = true
         viewModelScope.launch {
-            if (!initializedFromIntent) {
-                ensureDefaultServer()
-            }
+            ensureDefaultServer()
         }
     }
 
     /**
      * Switch active server URL while preserving the saved Room user/token and preparing
      * WebView localStorage credentials for the new origin (so LAN <-> CrazeDNS never logs out).
+     * Must be called under [switchMutex].
      */
-    private suspend fun switchServerPreservingUser(targetUrl: String) {
+    private suspend fun switchServerPreservingUserLocked(targetUrl: String) {
         val normalizedTarget = targetUrl.trim().trimEnd('/')
         val savedServer = apiClientController.loadSavedServer()
         val savedUser = apiClientController.loadSavedUser()
@@ -81,7 +99,10 @@ class MainViewModel(
 
     private suspend fun ensureDefaultServer() {
         val bestUrl = EvKinoHelper.resolveBestServerUrl()
-        switchServerPreservingUser(bestUrl)
+        lastRouteProbeMs = System.currentTimeMillis()
+        switchMutex.withLock {
+            switchServerPreservingUserLocked(bestUrl)
+        }
     }
 
     /**
@@ -90,7 +111,35 @@ class MainViewModel(
     fun fallbackToPublicServer() {
         viewModelScope.launch {
             Timber.i("EvKino: LAN unreachable, falling back to %s", EvKinoHelper.DEFAULT_SERVER_URL)
-            switchServerPreservingUser(EvKinoHelper.DEFAULT_SERVER_URL)
+            lastRouteProbeMs = System.currentTimeMillis()
+            switchMutex.withLock {
+                switchServerPreservingUserLocked(EvKinoHelper.DEFAULT_SERVER_URL)
+            }
+        }
+    }
+
+    /**
+     * Re-evaluate LAN <-> CrazeDNS when returning from background (e.g. returning home onto Wi-Fi).
+     * Throttled to avoid redundant probes on rapid app switches.
+     */
+    fun refreshRouteIfNeeded() {
+        if (EvKinoHelper.LAN_SERVER_URL.isBlank()) return
+        val currentState = _serverState.value
+        if (currentState !is ServerState.Available) return
+        val now = System.currentTimeMillis()
+        if (now - lastRouteProbeMs < 15_000L) return
+        lastRouteProbeMs = now
+
+        viewModelScope.launch {
+            val bestUrl = EvKinoHelper.resolveBestServerUrl().trim().trimEnd('/')
+            if (bestUrl.isBlank()) return@launch
+            switchMutex.withLock {
+                val liveHost = _serverState.value.server?.hostname?.trim()?.trimEnd('/')
+                if (liveHost != null && !liveHost.equals(bestUrl, ignoreCase = true)) {
+                    Timber.i("EvKino: route changed on resume (%s -> %s), switching seamlessly", liveHost, bestUrl)
+                    switchServerPreservingUserLocked(bestUrl)
+                }
+            }
         }
     }
 
@@ -110,70 +159,92 @@ class MainViewModel(
 
     fun handleDeepLink(intent: Intent?) {
         val target = EvKinoHelper.parseIntent(intent) ?: return
-        val wasAlreadyAvailable = _serverState.value is ServerState.Available
-        val prevHost = _serverState.value.server?.hostname?.trim()?.trimEnd('/')
-        if (!wasAlreadyAvailable && target.authCode != null) {
-            initializedFromIntent = true
-        }
+        lastRouteProbeMs = System.currentTimeMillis()
 
         viewModelScope.launch {
             if (target.authCode != null) {
                 val redeemed = EvKinoHelper.redeemCode(target.authCode)
                 if (redeemed != null) {
                     val bestUrl = EvKinoHelper.resolveBestServerUrl().ifBlank { redeemed.serverUrl }
-                    pendingCredentialsJson = EvKinoHelper.buildCredentialsJson(
-                        serverUrl = bestUrl,
-                        serverId = redeemed.serverId,
-                        userId = redeemed.userId,
-                        accessToken = redeemed.accessToken,
-                    )
-                    pendingItemId = target.itemId
-                    pendingServerId = redeemed.serverId
-                    apiClientController.setupServer(bestUrl)
-                    val savedSrv = apiClientController.loadSavedServer()
-                    val userUuid = redeemed.userId.toUUIDOrNull()
-                    if (savedSrv != null && userUuid != null) {
-                        apiClientController.setupUser(savedSrv.id, userUuid, redeemed.accessToken)
-                    }
-                    refreshServer()
-                    refreshUser()
-                    // Only push warm-start event if WebViewFragment wasn't replaced due to server switch
-                    if (wasAlreadyAvailable && prevHost.equals(bestUrl.trimEnd('/'), ignoreCase = true)) {
-                        _deepLinkEvents.tryEmit(
-                            DeepLinkAction(
-                                reloadWithCreds = true,
-                                itemId = target.itemId,
-                                serverId = redeemed.serverId,
-                            ),
+                    lastRouteProbeMs = System.currentTimeMillis()
+                    switchMutex.withLock {
+                        val alreadyAvailable = _serverState.value is ServerState.Available
+                        val prevHost = _serverState.value.server?.hostname?.trim()?.trimEnd('/')
+                        val sameHost = alreadyAvailable && prevHost.equals(bestUrl.trimEnd('/'), ignoreCase = true)
+
+                        pendingCredentialsJson = EvKinoHelper.buildCredentialsJson(
+                            serverUrl = bestUrl,
+                            serverId = redeemed.serverId,
+                            userId = redeemed.userId,
+                            accessToken = redeemed.accessToken,
                         )
+                        if (sameHost) {
+                            // Warm-start on same origin -> clear pendingItem so it never resurfaces later
+                            pendingItemId = null
+                            pendingServerId = null
+                        } else {
+                            pendingItemId = target.itemId
+                            pendingServerId = redeemed.serverId
+                        }
+
+                        apiClientController.setupServer(bestUrl)
+                        val savedSrv = apiClientController.loadSavedServer()
+                        val userUuid = redeemed.userId.toUUIDOrNull()
+                        if (savedSrv != null && userUuid != null) {
+                            apiClientController.setupUser(savedSrv.id, userUuid, redeemed.accessToken)
+                        }
+                        refreshServer()
+                        refreshUser()
+
+                        if (sameHost) {
+                            _deepLinkEvents.tryEmit(
+                                DeepLinkAction(
+                                    reloadWithCreds = true,
+                                    itemId = target.itemId,
+                                    serverId = redeemed.serverId,
+                                ),
+                            )
+                        }
                     }
                     return@launch
                 }
             }
 
             // No auth code (or expired code) -> still ensure best server & navigate to item!
-            if (target.itemId != null) {
-                pendingItemId = target.itemId
-                pendingServerId = target.serverId
-            }
-            if (!wasAlreadyAvailable) {
-                ensureDefaultServer()
-            } else if (target.itemId != null) {
-                _deepLinkEvents.tryEmit(
-                    DeepLinkAction(
-                        reloadWithCreds = false,
-                        itemId = target.itemId,
-                        serverId = target.serverId,
-                    ),
-                )
+            val bestUrl = EvKinoHelper.resolveBestServerUrl()
+            lastRouteProbeMs = System.currentTimeMillis()
+            switchMutex.withLock {
+                val alreadyAvailable = _serverState.value is ServerState.Available
+                val prevHost = _serverState.value.server?.hostname?.trim()?.trimEnd('/')
+                val sameHost = alreadyAvailable && prevHost.equals(bestUrl.trimEnd('/'), ignoreCase = true)
+
+                if (sameHost && target.itemId != null) {
+                    pendingItemId = null
+                    pendingServerId = null
+                    _deepLinkEvents.tryEmit(
+                        DeepLinkAction(
+                            reloadWithCreds = false,
+                            itemId = target.itemId,
+                            serverId = target.serverId,
+                        ),
+                    )
+                } else {
+                    if (target.itemId != null) {
+                        pendingItemId = target.itemId
+                        pendingServerId = target.serverId
+                    }
+                    switchServerPreservingUserLocked(bestUrl)
+                }
             }
         }
     }
 
     suspend fun switchServer(hostname: String) {
-        apiClientController.setupServer(hostname)
-        refreshServer()
-        refreshUser()
+        switchMutex.withLock {
+            apiClientController.setupServer(hostname)
+            refreshServer()
+            refreshUser()
+        }
     }
 
     suspend fun setupUser(serverId: Long, userId: UUID, accessToken: String) {

@@ -43,7 +43,7 @@ android {
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         val evkinoBaseVersion = evkinoProp("evkino.baseVersion", "2.6.3")
-        val evkinoBuildNumber = evkinoProp("evkino.buildNumber", "2").toIntOrNull() ?: 2
+        val evkinoBuildNumber = evkinoProp("evkino.buildNumber", "3").toIntOrNull() ?: 3
         val resolvedVersionName = project.getProperty("jellyfin.version")?.removePrefix("v")
             ?: "$evkinoBaseVersion-evkino.$evkinoBuildNumber"
         versionName = resolvedVersionName
